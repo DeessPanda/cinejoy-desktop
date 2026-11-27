@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Cinejoy
+Comment=Lightweight desktop client for Cinejoy streaming
+Exec=cinejoy-desktop %U
+Icon=cinejoy-desktop
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Player;Network;
+StartupWMClass=Cinejoy
