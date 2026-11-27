@@ -3,14 +3,18 @@ use tao::{
     event::{ElementState, Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     keyboard::KeyCode,
-    window::{Fullscreen, WindowBuilder},
+    window::WindowBuilder,
 };
 use wry::WebViewBuilder;
 
 #[cfg(target_os = "linux")]
+use gtk::prelude::*;
+#[cfg(target_os = "linux")]
 use tao::platform::unix::WindowExtUnix;
 #[cfg(target_os = "linux")]
-use wry::WebViewBuilderExtUnix;
+use webkit2gtk::{SettingsExt as WebKitSettingsExt, WebViewExt};
+#[cfg(target_os = "linux")]
+use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -25,7 +29,7 @@ fn print_help() {
     println!("  -h, --help             Print this help message");
     println!();
     println!("Keyboard Shortcuts in App:");
-    println!("  F11                    Toggle Fullscreen");
+    println!("  F11                    Toggle Fullscreen (Website Player)");
     println!("  F5 / Ctrl+R            Reload");
     println!("  Alt + Left Arrow       Navigate Back");
     println!("  Alt + Right Arrow      Navigate Forward");
@@ -82,14 +86,71 @@ fn main() -> wry::Result<()> {
     #[cfg(not(target_os = "linux"))]
     let builder = WebViewBuilder::new(&window);
 
-    // Injected helper script for keyboard navigation and quality of life
     let init_script = r#"
-        window.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
-                e.preventDefault();
-                window.location.reload();
+        (function() {
+            // Redirect any webkitEnterFullscreen calls to container requestFullscreen
+            if (window.HTMLVideoElement) {
+                HTMLVideoElement.prototype.webkitEnterFullscreen = function() {
+                    const playerRoot = this.closest('.player-root') || this.parentElement || this;
+                    if (playerRoot && playerRoot.requestFullscreen) {
+                        playerRoot.requestFullscreen().catch(() => {});
+                    } else if (this.requestFullscreen) {
+                        this.requestFullscreen().catch(() => {});
+                    }
+                };
             }
-        });
+
+            // Inject CSS to ensure website player retains its controls and subtitle sizing
+            const injectStyles = () => {
+                if (document.getElementById('cinejoy-custom-fs-style')) return;
+                const style = document.createElement('style');
+                style.id = 'cinejoy-custom-fs-style';
+                style.textContent = `
+                    .player-root:fullscreen {
+                        width: 100vw !important;
+                        height: 100vh !important;
+                        max-width: 100vw !important;
+                        max-height: 100vh !important;
+                        position: fixed !important;
+                        inset: 0 !important;
+                        z-index: 999999 !important;
+                    }
+                `;
+                if (document.head) {
+                    document.head.appendChild(style);
+                }
+            };
+            injectStyles();
+            document.addEventListener('DOMContentLoaded', injectStyles);
+
+            // Global toggle helper for F11 or shortcut
+            window.togglePlayerFullscreen = function() {
+                const playerRoot = document.querySelector('.player-root');
+                if (!document.fullscreenElement) {
+                    if (playerRoot && playerRoot.requestFullscreen) {
+                        playerRoot.requestFullscreen().catch(() => {});
+                    } else if (document.documentElement.requestFullscreen) {
+                        document.documentElement.requestFullscreen().catch(() => {});
+                    }
+                } else {
+                    if (document.exitFullscreen) {
+                        document.exitFullscreen().catch(() => {});
+                    }
+                }
+            };
+
+            // Keyboard shortcut for reload and F11
+            window.addEventListener('keydown', (e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+                    e.preventDefault();
+                    window.location.reload();
+                }
+                if (e.key === 'F11') {
+                    e.preventDefault();
+                    window.togglePlayerFullscreen();
+                }
+            });
+        })();
     "#;
 
     let webview = builder
@@ -100,6 +161,33 @@ fn main() -> wry::Result<()> {
         .with_back_forward_navigation_gestures(true)
         .with_initialization_script(init_script)
         .build()?;
+
+    #[cfg(target_os = "linux")]
+    {
+        let webkit_view = webview.webview();
+        if let Some(settings) = WebViewExt::settings(&webkit_view) {
+            WebKitSettingsExt::set_enable_fullscreen(&settings, true);
+            WebKitSettingsExt::set_enable_media(&settings, true);
+            WebKitSettingsExt::set_enable_mediasource(&settings, true);
+            WebKitSettingsExt::set_media_playback_allows_inline(&settings, true);
+            WebKitSettingsExt::set_media_playback_requires_user_gesture(&settings, false);
+        }
+
+        let gtk_win = window.gtk_window().clone();
+        let gtk_win_leave = gtk_win.clone();
+
+        // Handle enter-fullscreen signal: maximize the window and return true so WebKit
+        // uses the in-page DOM player instead of opening a dedicated media player
+        webkit_view.connect_enter_fullscreen(move |_| {
+            gtk_win.fullscreen();
+            true
+        });
+
+        webkit_view.connect_leave_fullscreen(move |_| {
+            gtk_win_leave.unfullscreen();
+            true
+        });
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -113,28 +201,19 @@ fn main() -> wry::Result<()> {
                     if key_event.state == ElementState::Pressed {
                         match key_event.physical_key {
                             KeyCode::F11 => {
-                                let is_fullscreen = window.fullscreen().is_some();
-                                if is_fullscreen {
-                                    window.set_fullscreen(None);
-                                } else {
-                                    window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-                                }
+                                let _ = webview.evaluate_script("window.togglePlayerFullscreen()");
                             }
                             KeyCode::F5 => {
                                 let _ = webview.evaluate_script("window.location.reload()");
                             }
                             KeyCode::ArrowLeft => {
-                                // Alt+Left or Back
                                 let _ = webview.evaluate_script("if (event && event.altKey) { window.history.back(); }");
                             }
                             KeyCode::ArrowRight => {
-                                // Alt+Right or Forward
                                 let _ = webview.evaluate_script("if (event && event.altKey) { window.history.forward(); }");
                             }
                             KeyCode::Escape => {
-                                if window.fullscreen().is_some() {
-                                    window.set_fullscreen(None);
-                                }
+                                let _ = webview.evaluate_script("if (document.fullscreenElement) { document.exitFullscreen().catch(()=>{}); }");
                             }
                             _ => {}
                         }

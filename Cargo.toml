@@ -6,4 +6,5 @@ edition = "2024"
 [dependencies]
 wry = "0.45"
 tao = "0.30"
-
+gtk = "0.18"
+webkit2gtk = "2.0"
