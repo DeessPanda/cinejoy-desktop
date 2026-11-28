@@ -100,7 +100,7 @@ fn main() -> wry::Result<()> {
                 };
             }
 
-            // Inject CSS to ensure website player retains its controls and subtitle sizing
+            // Inject CSS to ensure website player retains custom controls and suppress native WebKit duplicate subtitle rendering
             const injectStyles = () => {
                 if (document.getElementById('cinejoy-custom-fs-style')) return;
                 const style = document.createElement('style');
@@ -115,6 +115,30 @@ fn main() -> wry::Result<()> {
                         inset: 0 !important;
                         z-index: 999999 !important;
                     }
+
+                    /* Hide WebKit's native subtitle display container & cues so only the website's customizable player subtitles show */
+                    video::-webkit-media-text-track-container,
+                    video::-webkit-media-text-track-display,
+                    video::-webkit-media-text-track-region,
+                    video::-webkit-media-text-track-region-container {
+                        display: none !important;
+                        visibility: hidden !important;
+                        opacity: 0 !important;
+                        height: 0 !important;
+                        width: 0 !important;
+                    }
+                    video.hide-native-subs::cue,
+                    video::cue {
+                        color: transparent !important;
+                        background: transparent !important;
+                        background-color: transparent !important;
+                        text-shadow: none !important;
+                        -webkit-text-stroke: 0 !important;
+                        font-size: 0px !important;
+                        line-height: 0 !important;
+                        visibility: hidden !important;
+                        opacity: 0 !important;
+                    }
                 `;
                 if (document.head) {
                     document.head.appendChild(style);
@@ -122,6 +146,22 @@ fn main() -> wry::Result<()> {
             };
             injectStyles();
             document.addEventListener('DOMContentLoaded', injectStyles);
+
+            // Continuously ensure native WebKit textTracks stay hidden so only website player subtitles render
+            const suppressNativeTracks = () => {
+                const vids = document.querySelectorAll('video');
+                vids.forEach(v => {
+                    if (v.textTracks) {
+                        for (let i = 0; i < v.textTracks.length; i++) {
+                            const track = v.textTracks[i];
+                            if (track.mode === 'showing') {
+                                track.mode = 'hidden';
+                            }
+                        }
+                    }
+                });
+            };
+            setInterval(suppressNativeTracks, 500);
 
             // Global toggle helper for F11 or shortcut
             window.togglePlayerFullscreen = function() {
